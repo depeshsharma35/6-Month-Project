@@ -28,7 +28,7 @@ from typing import Iterable, Literal, Sequence
 
 try:
     import numpy as np
-    from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
+    from sklearn.ensemble import GradientBoostingRegressor, HistGradientBoostingRegressor, RandomForestRegressor
     from sklearn.linear_model import Ridge
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
@@ -40,7 +40,7 @@ try:
 except ImportError:  # gradient boosting falls back to scikit-learn (see _build_model)
     xgboost = None
 
-ModelName = Literal["randomForest", "ridge", "xgboost"]
+ModelName = Literal["randomForest", "ridge", "gradientBoosting", "xgboost"]
 _BUNDLE_PATH = Path(__file__).with_name("demandiq_model_bundle.pkl")
 with _BUNDLE_PATH.open("rb") as _bundle_file:
     MODEL_BUNDLE = pickle.load(_bundle_file)
@@ -238,6 +238,8 @@ def _build_model(model: ModelName):
         return make_pipeline(StandardScaler(), Ridge(**params))  # linear: features are scaled first
     if model == "randomForest":
         return RandomForestRegressor(**params)
+    if model == "gradientBoosting":
+        return GradientBoostingRegressor(**params)
     if model == "xgboost":
         if xgboost is None:  # same idea (boosted trees), from scikit-learn
             return HistGradientBoostingRegressor(max_iter=params["n_estimators"], learning_rate=params["learning_rate"],

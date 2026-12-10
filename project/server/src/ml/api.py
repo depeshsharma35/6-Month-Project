@@ -22,7 +22,7 @@ else:
     from demand_models import evaluate_models, forecast_with_model, MODEL_LABELS, DATE_ALIASES, SALES_ALIASES, STORE_ALIASES, ITEM_ALIASES, _find_column
 
 app = FastAPI(title="DemandIQ data service", version="1.0.0")
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_UPLOAD_BYTES = 500 * 1024 * 1024
 DATE_FORMATS = {"auto", "mdy", "dmy", "ymd"}
 
 
@@ -43,7 +43,7 @@ def _read_upload(upload: UploadFile) -> tuple[Path, str]:
         raise HTTPException(415, "Upload a CSV, TSV, or plain-text delimited sales file.")
     raw = upload.file.read(MAX_UPLOAD_BYTES + 1)
     if len(raw) > MAX_UPLOAD_BYTES:
-        raise HTTPException(413, "The file exceeds the 50 MiB upload limit.")
+        raise HTTPException(413, f"The file exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB upload limit.")
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as error:
@@ -144,24 +144,40 @@ def health():
 
 @app.post("/demand/inspect")
 def inspect(file: UploadFile = File(...)):
-    path, filename = _write_temp(file)
+    filename = Path(file.filename or "sales.csv").name[:255]
+    suffix = Path(filename).suffix.lower()
+    if suffix not in {".csv", ".tsv", ".txt"}:
+        raise HTTPException(415, "Upload a CSV, TSV, or plain-text delimited sales file.")
+    chunk_size = 65536
+    raw = file.file.read(chunk_size)
+    if not raw:
+        raise HTTPException(400, "The selected file is empty.")
+    text = None
+    max_trim = 4 if len(raw) == chunk_size else 1
+    for trim in range(max_trim):
+        try:
+            text = (raw[:-trim] if trim else raw).decode("utf-8-sig")
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        raise HTTPException(400, "The file must use UTF-8 text encoding.")
+    if not text.strip():
+        raise HTTPException(400, "The selected file is empty.")
+    stream = io.StringIO(text, newline="")
+    sample = stream.read(8192)
+    stream.seek(0)
     try:
-        with path.open("r", encoding="utf-8-sig", newline="") as stream:
-            sample = stream.read(8192)
-            stream.seek(0)
-            try:
-                dialect = csv.Sniffer().sniff(sample, delimiters=",\t;|")
-            except csv.Error:
-                dialect = csv.excel
-            reader = csv.reader(stream, dialect)
-            headers_row = next(reader, [])
-            preview = list(islice(reader, 4))
-        if not headers_row:
-            raise HTTPException(400, "The file has no header row.")
-        headers = [value.strip() or f"Column {index + 1}" for index, value in enumerate(headers_row)]
-        return {"filename": filename, "headers": headers, "preview": preview, "delimiter": dialect.delimiter, "suggested": _columns(headers)}
-    finally:
-        path.unlink(missing_ok=True)
+        dialect = csv.Sniffer().sniff(sample, delimiters=",\t;|")
+    except csv.Error:
+        dialect = csv.excel
+    reader = csv.reader(stream, dialect)
+    headers_row = next(reader, [])
+    preview = list(islice(reader, 4))
+    if not headers_row:
+        raise HTTPException(400, "The file has no header row.")
+    headers = [value.strip() or f"Column {index + 1}" for index, value in enumerate(headers_row)]
+    return {"filename": filename, "headers": headers, "preview": preview, "delimiter": dialect.delimiter, "suggested": _columns(headers)}
 
 
 @app.post("/demand/analyze")
